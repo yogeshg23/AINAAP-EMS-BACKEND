@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="x-apple-disable-message-reformatting">
+    <title>Join {{companyName}}</title>
+  </head>
+  <body style="margin:0;padding:0;background:#f4f7f5;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0;">{{invitedByName}} invited you to join {{companyName}} on Ainaap. Accept your invitation to activate your workspace account.</div>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f4f7f5;padding:40px 16px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="600" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border:1px solid #e2e8f0;border-radius:18px;overflow:hidden;">
+            <tr>
+              <td style="padding:26px 38px;background:#102c28;color:#ffffff;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                  <tr>
+                    <td style="vertical-align:middle;">
+                      <span style="display:inline-block;padding:6px 10px;border-radius:8px;background:#059669;color:#ffffff;font-size:13px;font-weight:700;letter-spacing:.4px;">||| ||</span>
+                      <span style="margin-left:10px;font-size:21px;font-weight:700;letter-spacing:-0.4px;color:#ffffff;vertical-align:middle;">{{companyName}}<span style="color:#6ee7b7;">.</span></span>
+                    </td>
+                    <td align="right" style="vertical-align:middle;color:#a7f3d0;font-size:11px;font-weight:700;letter-spacing:1.4px;">
+                      FIVE PILLARS WORKSPACE
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:38px 38px 34px;">
+                <p style="margin:0 0 10px;color:#047857;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">Team Invitation</p>
+                <h1 style="margin:0 0 14px;color:#0f172a;font-size:28px;line-height:1.25;font-weight:700;">You’re invited to join {{companyName}}</h1>
+                <p style="margin:0 0 24px;color:#475569;font-size:15px;line-height:1.7;"><strong>{{invitedByName}}</strong> has created an employee workspace account invitation for you on Ainaap. Set up your password below to access attendance, leave, projects, and reports.</p>
+
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 24px;background:#f5f8f6;border:1px solid #dce7e1;border-radius:12px;">
+                  <tr>
+                    <td style="padding:16px 20px;color:#64748b;font-size:12px;line-height:1.6;">
+                      <div>INVITED WORK EMAIL<br><strong style="color:#0f172a;font-size:15px;font-weight:600;">{{email}}</strong></div>
+                      {{#if designation}}
+                      <div style="margin-top:10px;">ROLE / DESIGNATION<br><strong style="color:#0f172a;font-size:14px;font-weight:600;">{{designation}}{{#if employeeCode}} · {{employeeCode}}{{/if}}</strong></div>
+                      {{/if}}
+                    </td>
+                  </tr>
+                </table>
+
+                {{#if welcomeNote}}
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 24px;background:#ecfdf5;border-left:4px solid #059669;border-radius:8px;">
+                  <tr>
+                    <td style="padding:14px 18px;color:#064e3b;font-size:14px;line-height:1.6;">
+                      “{{welcomeNote}}”
+                    </td>
+                  </tr>
+                </table>
+                {{/if}}
+
+                <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 24px;">
+                  <tr><td align="center" bgcolor="#047857" style="border-radius:10px;">
+                    <a href="{{invitationUrl}}" target="_blank" style="display:inline-block;padding:14px 28px;border:1px solid #047857;border-radius:10px;color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;">Accept Invitation &amp; Set Password &rarr;</a>
+                  </td></tr>
+                </table>
+
+                <p style="margin:0 0 14px;color:#64748b;font-size:13px;line-height:1.7;">This one-time invitation link expires on <strong style="color:#334155;">{{expiryText}} UTC</strong>.</p>
+                <p style="margin:0;color:#64748b;font-size:13px;line-height:1.7;">Button not working? Copy and paste this link into your browser:</p>
+                <p style="margin:6px 0 0;font-size:13px;line-height:1.6;word-break:break-all;"><a href="{{invitationUrl}}" target="_blank" style="color:#047857;text-decoration:underline;">{{invitationUrl}}</a></p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:20px 38px;background:#f8faf9;border-top:1px solid #e2e8f0;color:#64748b;font-size:12px;line-height:1.7;">
+                If you weren’t expecting this invitation, you can safely ignore this email.
+              </td>
+            </tr>
+          </table>
+          <p style="margin:18px 0 0;color:#94a3b8;font-size:11px;">© {{companyName}} · Powered by Ainaap</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
