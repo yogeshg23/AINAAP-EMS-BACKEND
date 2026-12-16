@@ -25,6 +25,7 @@ export class RemoteConfigParameter {
   key: string;
 
   @Prop({
+    type: String,
     required: true,
     enum: Object.values(RemoteConfigValueType),
     default: RemoteConfigValueType.BOOLEAN,

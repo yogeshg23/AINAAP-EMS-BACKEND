@@ -4,10 +4,12 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
-    "build": "nest build",
+    "build": "node scripts/build.js",
+    "build:nest": "nest build",
+    "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "start": "nest start",
     "start:dev": "nest start --watch",
-    "start:prod": "node dist/main",
+    "start:prod": "node --max-old-space-size=384 dist/main",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\""
   },
   "dependencies": {
