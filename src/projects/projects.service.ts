@@ -6,8 +6,12 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { isValidObjectId, Model, Types } from 'mongoose';
-import type { AuthenticatedRequestUser } from '../auth/auth.types';
-import { hasPermission, Permission, RolePermissions } from '../auth/permissions';
+import {
+  hasPermission,
+  Permission,
+  RolePermissions,
+  type AuthenticatedRequestUser,
+} from '../auth';
 import {
   EmployeeStatus,
   ProjectCategory,
@@ -18,7 +22,7 @@ import {
   ProjectResourceStatus,
   ProjectStatus,
 } from '../common/enums/hrms.enums';
-import { Employee } from '../employees/schemas/employee.schema';
+import { EmployeesPublicApi, type EmployeePublicRef } from '../employees';
 import {
   Project,
   type ProjectChecklistItem,
@@ -128,7 +132,7 @@ export class ProjectsService {
   constructor(
     @InjectModel(Project.name) private readonly projects: Model<ProjectDocument>,
     @InjectModel(ProjectMeeting.name) private readonly meetings: Model<ProjectMeetingDocument>,
-    @InjectModel(Employee.name) private readonly employees: Model<Employee>,
+    private readonly employeesApi: EmployeesPublicApi,
   ) {}
 
   async listProjects(
@@ -156,14 +160,14 @@ export class ProjectsService {
       } else if (categoryFilter === ProjectCategory.ASSIGNED) {
         filter = {
           category: ProjectCategory.ASSIGNED,
-          $or: [{ assigneeIds: self._id }, { leadId: self._id }],
+          $or: [{ assigneeIds: self.id }, { leadId: self.id }],
         };
       } else {
         filter = {
           $or: [
             { category: ProjectCategory.UPCOMING },
-            { category: ProjectCategory.ASSIGNED, assigneeIds: self._id },
-            { category: ProjectCategory.ASSIGNED, leadId: self._id },
+            { category: ProjectCategory.ASSIGNED, assigneeIds: self.id },
+            { category: ProjectCategory.ASSIGNED, leadId: self.id },
           ],
         };
       }
@@ -258,8 +262,8 @@ export class ProjectsService {
     }
 
     const leadDoc = input.leadUid ? await this.findActiveEmployee(input.leadUid) : null;
-    const assigneeIdSet = new Set(assigneeDocs.map((doc) => String(doc._id)));
-    if (leadDoc && !assigneeIdSet.has(String(leadDoc._id))) {
+    const assigneeIdSet = new Set(assigneeDocs.map((doc) => String(doc.id)));
+    if (leadDoc && !assigneeIdSet.has(String(leadDoc.id))) {
       assigneeDocs.push(leadDoc);
     }
 
@@ -291,14 +295,14 @@ export class ProjectsService {
       ),
       resources: this.parseResources(input.resources ?? []),
       checklist: this.parseChecklist(input.checklist ?? []),
-      assigneeIds: assigneeDocs.map((doc) => doc._id),
-      leadId: leadDoc ? leadDoc._id : null,
+      assigneeIds: assigneeDocs.map((doc) => doc.id),
+      leadId: leadDoc ? leadDoc.id : null,
       startDate,
       dueDate,
       expectedStartDate,
       progressPercent,
       notes: this.optionalText(input.notes, 1000),
-      createdBy: creator._id,
+      createdBy: creator.id,
     });
 
     if (input.initialMeeting?.scheduledAt) {
@@ -314,9 +318,9 @@ export class ProjectsService {
         durationMinutes: this.parseDuration(input.initialMeeting.durationMinutes, 30),
         locationOrLink: this.optionalText(input.initialMeeting.locationOrLink, 300),
         agenda: this.optionalText(input.initialMeeting.agenda, 1200),
-        participantIds: assigneeDocs.map((doc) => doc._id),
+        participantIds: assigneeDocs.map((doc) => doc.id),
         status: ProjectMeetingStatus.SCHEDULED,
-        createdBy: creator._id,
+        createdBy: creator.id,
       });
     }
 
@@ -345,10 +349,10 @@ export class ProjectsService {
     if (!canManage) {
       const self = await this.findActiveEmployee(actor.uid);
       const isAssigned =
-        project.assigneeIds.some((assigneeId) => String(assigneeId) === String(self._id)) ||
+        project.assigneeIds.some((assigneeId) => String(assigneeId) === String(self.id)) ||
         (project.leadId !== null &&
           project.leadId !== undefined &&
-          String(project.leadId) === String(self._id));
+          String(project.leadId) === String(self.id));
       if (!isAssigned) {
         throw new ForbiddenException('You can only update projects assigned to you');
       }
@@ -505,16 +509,16 @@ export class ProjectsService {
 
     if (input.assigneeUids !== undefined) {
       const assignees = await this.resolveEmployeesByUids(input.assigneeUids);
-      project.assigneeIds = assignees.map((emp) => emp._id);
+      project.assigneeIds = assignees.map((emp) => emp.id);
     }
     if (input.leadUid !== undefined) {
       if (input.leadUid === null || input.leadUid === '') {
         project.leadId = null;
       } else {
         const lead = await this.findActiveEmployee(input.leadUid);
-        project.leadId = lead._id;
-        if (!project.assigneeIds.some((idVal) => String(idVal) === String(lead._id))) {
-          project.assigneeIds.push(lead._id);
+        project.leadId = lead.id;
+        if (!project.assigneeIds.some((idVal) => String(idVal) === String(lead.id))) {
+          project.assigneeIds.push(lead.id);
         }
       }
     }
@@ -553,15 +557,15 @@ export class ProjectsService {
         .find({
           $or: [
             { category: ProjectCategory.UPCOMING },
-            { assigneeIds: self._id },
-            { leadId: self._id },
+            { assigneeIds: self.id },
+            { leadId: self.id },
           ],
         })
         .select('_id')
         .exec();
       const visibleProjectIds = visibleProjects.map((project) => project._id);
       filter = {
-        $or: [{ participantIds: self._id }, { projectId: { $in: visibleProjectIds } }],
+        $or: [{ participantIds: self.id }, { projectId: { $in: visibleProjectIds } }],
       };
     }
 
@@ -601,7 +605,7 @@ export class ProjectsService {
     let participantIds: Types.ObjectId[] = [];
     if (input.participantUids && input.participantUids.length > 0) {
       const participants = await this.resolveEmployeesByUids(input.participantUids);
-      participantIds = participants.map((emp) => emp._id);
+      participantIds = participants.map((emp) => emp.id);
     } else if (linkedProject?.assigneeIds.length) {
       participantIds = [...linkedProject.assigneeIds];
     }
@@ -615,7 +619,7 @@ export class ProjectsService {
       agenda: this.optionalText(input.agenda, 1200),
       participantIds,
       status,
-      createdBy: creator._id,
+      createdBy: creator.id,
     });
 
     return this.getPopulatedMeetingResponse(created._id);
@@ -669,7 +673,7 @@ export class ProjectsService {
     }
     if (input.participantUids !== undefined) {
       const participants = await this.resolveEmployeesByUids(input.participantUids);
-      meeting.participantIds = participants.map((emp) => emp._id);
+      meeting.participantIds = participants.map((emp) => emp.id);
     }
 
     await meeting.save();
@@ -853,20 +857,18 @@ export class ProjectsService {
     return !actor.impersonatedBy && hasPermission(actor, Permission.MANAGE_PROJECTS);
   }
 
-  private async findActiveEmployee(uid: string) {
-    const employee = await this.employees.findOne({ uid, status: EmployeeStatus.ACTIVE }).exec();
+  private async findActiveEmployee(uid: string): Promise<EmployeePublicRef> {
+    const employee = await this.employeesApi.findActiveByUid(uid);
     if (!employee) {
       throw new NotFoundException(`Active employee not found for uid ${uid}`);
     }
     return employee;
   }
 
-  private async resolveEmployeesByUids(uids: string[]) {
+  private async resolveEmployeesByUids(uids: string[]): Promise<EmployeePublicRef[]> {
     const cleanUids = [...new Set(uids.map((uid) => uid.trim()).filter(Boolean))];
     if (cleanUids.length === 0) return [];
-    const found = await this.employees
-      .find({ uid: { $in: cleanUids }, status: EmployeeStatus.ACTIVE })
-      .exec();
+    const found = await this.employeesApi.findActiveByUids(cleanUids);
     if (found.length !== cleanUids.length) {
       throw new ConflictException('One or more selected employees are invalid or inactive');
     }

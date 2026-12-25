@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, Patch, Param, Post, Req, UseGuards, Body } from '@nestjs/common';
+import { Controller, Delete, Get, Patch, Param, Post, Query, Req, UseGuards, Body } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AttendanceService } from './attendance.service';
@@ -96,9 +96,12 @@ export class AttendanceController {
   }
 
   @Get('dashboard')
-  @ApiOperation({ summary: 'Get attendance dashboard metrics and bar-chart data' })
-  @ApiOkResponse({ description: 'Total users, active/present/on-leave counts, and attendance chart.' })
-  dashboard(@Req() request: AuthenticatedRequest) {
-    return this.attendance.dashboard(request.user);
+  @ApiOperation({ summary: 'Get individual attendance dashboard metrics and bar-chart data (admins may pass employeeUid)' })
+  @ApiOkResponse({ description: 'Individual attendance counts and 7-day chart.' })
+  dashboard(
+    @Req() request: AuthenticatedRequest,
+    @Query('employeeUid') employeeUid?: string,
+  ) {
+    return this.attendance.dashboard(request.user, employeeUid);
   }
 }

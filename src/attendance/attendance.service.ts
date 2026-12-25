@@ -10,15 +10,23 @@ import { InjectModel } from '@nestjs/mongoose';
 import { countBy } from 'lodash';
 import { Model, Types } from 'mongoose';
 import { AttendanceStatus, AttendancePolicy, LeaveRequestStatus, UserRole, type AttendanceStatus as AttendanceStatusValue } from '../common/enums/hrms.enums';
-import type { AuthenticatedRequestUser } from '../auth/auth.types';
-import { CompanySettings } from '../company-settings/schemas/company-settings.schema';
-import { Employee } from '../employees/schemas/employee.schema';
+import {
+  assertPermission,
+  hasPermission,
+  Permission,
+  RolePermissions,
+  type AuthenticatedRequestUser,
+} from '../auth';
+import {
+  CompanySettingsPublicApi,
+  type CompanySettingsSnapshot,
+} from '../company-settings';
+import { EmployeesPublicApi, type EmployeePublicRef } from '../employees';
 import { Attendance } from './schemas/attendance.schema';
 import { AttendanceCorrection } from '../attendance-corrections/schemas/attendance-correction.schema';
 import { ApprovalStatus } from '../common/enums/hrms.enums';
-import { LeaveRequest } from '../leave-requests/schemas/leave-request.schema';
-import { Shift } from '../shifts/schemas/shift.schema';
-import { assertPermission, hasPermission, Permission, RolePermissions } from '../auth/permissions';
+import { LeaveRequestsPublicApi, type LeaveRequestSummaryDto } from '../leave-requests';
+import { ShiftsPublicApi, type ShiftScheduleDto } from '../shifts';
 
 interface EffectiveSchedule {
   clockIn: string;
@@ -36,11 +44,11 @@ export class AttendanceService {
   constructor(
     @InjectModel(Attendance.name) private readonly attendances: Model<Attendance>,
     @InjectModel(AttendanceCorrection.name) private readonly corrections: Model<AttendanceCorrection>,
-    @InjectModel(Employee.name) private readonly employees: Model<Employee>,
-    @InjectModel(LeaveRequest.name) private readonly leaveRequests: Model<LeaveRequest>,
-    @InjectModel(Shift.name) private readonly shifts: Model<Shift>,
+    private readonly employeesApi: EmployeesPublicApi,
+    private readonly leaveRequestsApi: LeaveRequestsPublicApi,
+    private readonly shiftsApi: ShiftsPublicApi,
     private readonly config: ConfigService,
-    @Optional() @InjectModel(CompanySettings.name) private readonly companySettings?: Model<CompanySettings>,
+    @Optional() private readonly companySettingsApi?: CompanySettingsPublicApi,
   ) {}
 
   async clockIn(actor: AuthenticatedRequestUser): Promise<Record<string, unknown>> {
@@ -52,7 +60,7 @@ export class AttendanceService {
     const timeZone = this.resolveTimezone(settings);
     const now = new Date();
     const date = this.getLocalDate(now, timeZone);
-    const existing = await this.attendances.findOne({ employeeId: employee._id, date }).exec();
+    const existing = await this.attendances.findOne({ employeeId: employee.id, date }).exec();
     if (existing?.clockIn) throw new ConflictException('Already clocked in for today');
 
     const clockMinutes = this.getLocalMinutes(now, timeZone);
@@ -67,7 +75,7 @@ export class AttendanceService {
     if (minutesBeyondGrace > 0) {
       const monthPrefix = date.slice(0, 7);
       const lateRecords = await this.attendances.find({
-        employeeId: employee._id,
+        employeeId: employee.id,
         date: { $regex: `^${monthPrefix}` },
         status: { $in: [AttendanceStatus.LATE, AttendanceStatus.HALF_DAY] },
       }).select('status').lean().exec();
@@ -81,14 +89,14 @@ export class AttendanceService {
       }
     }
 
-    const attendance = existing ?? new this.attendances({ employeeId: employee._id, date });
+    const attendance = existing ?? new this.attendances({ employeeId: employee.id, date });
     attendance.clockIn = now;
     attendance.clockOut = undefined;
     attendance.status = status;
     attendance.lateMinutes = minutesBeyondGrace;
     attendance.monthlyLateCount = monthlyLateCount;
     attendance.halfDayReason = halfDayReason;
-    if (assignedShift) attendance.shiftId = assignedShift._id as Types.ObjectId;
+    if (assignedShift) attendance.shiftId = assignedShift.id;
     await attendance.save();
 
     return this.toResponse(attendance, monthlyLateCount, schedule);
@@ -103,7 +111,7 @@ export class AttendanceService {
     const timeZone = this.resolveTimezone(settings);
     const now = new Date();
     const date = this.getLocalDate(now, timeZone);
-    const attendance = await this.attendances.findOne({ employeeId: employee._id, date }).exec();
+    const attendance = await this.attendances.findOne({ employeeId: employee.id, date }).exec();
     if (!attendance?.clockIn) throw new ConflictException('You must clock in before clocking out');
     if (attendance.clockOut) throw new ConflictException('Already clocked out for today');
 
@@ -138,7 +146,7 @@ export class AttendanceService {
     const schedule = this.buildEffectiveSchedule(assignedShift, settings);
     const now = new Date();
     const date = this.getLocalDate(now, this.resolveTimezone(settings));
-    const attendance = await this.attendances.findOne({ employeeId: employee._id, date }).exec();
+    const attendance = await this.attendances.findOne({ employeeId: employee.id, date }).exec();
     if (!attendance?.clockIn) throw new ConflictException('You must clock in before starting a break');
     if (attendance.clockOut) throw new ConflictException('Cannot start a break after clocking out');
     if (attendance.breaks.some((item) => !item.endTime)) throw new ConflictException('A break is already in progress');
@@ -156,7 +164,7 @@ export class AttendanceService {
     const schedule = this.buildEffectiveSchedule(assignedShift, settings);
     const now = new Date();
     const date = this.getLocalDate(now, this.resolveTimezone(settings));
-    const attendance = await this.attendances.findOne({ employeeId: employee._id, date }).exec();
+    const attendance = await this.attendances.findOne({ employeeId: employee.id, date }).exec();
     if (!attendance) throw new ConflictException('No attendance record exists for today');
 
     const activeBreak = attendance.breaks.find((item) => !item.endTime);
@@ -181,7 +189,7 @@ export class AttendanceService {
     const assignedShift = await this.getAssignedShift(employee);
     const schedule = this.buildEffectiveSchedule(assignedShift, settings);
     const date = this.getLocalDate(new Date(), this.resolveTimezone(settings));
-    const attendance = await this.attendances.findOne({ employeeId: employee._id, date }).exec();
+    const attendance = await this.attendances.findOne({ employeeId: employee.id, date }).exec();
     if (!attendance) {
       return {
         date,
@@ -195,49 +203,49 @@ export class AttendanceService {
         overtimeMinutes: 0,
         status: AttendanceStatus.ABSENT,
         monthlyLateCount: 0,
+        halfDayReason: null,
         schedule: this.serializeSchedule(schedule),
       };
     }
     return this.toResponse(attendance, attendance.monthlyLateCount, schedule);
   }
 
-  async dashboard(actor: AuthenticatedRequestUser): Promise<Record<string, unknown>> {
+  async dashboard(
+    actor: AuthenticatedRequestUser,
+    targetEmployeeUid?: string,
+  ): Promise<Record<string, unknown>> {
     this.assertCanReadOwnScope(actor, Permission.VIEW_REPORTS);
 
-    const employee = await this.findActiveEmployee(actor.uid);
+    const requestedUid = targetEmployeeUid?.trim() || undefined;
+    const canViewOthers = hasPermission(actor, Permission.VIEW_ALL_ATTENDANCE);
+    if (requestedUid && requestedUid !== actor.uid && !canViewOthers) {
+      throw new ForbiddenException('You can only view your own attendance metrics');
+    }
+
+    const employee = await this.findActiveEmployee(requestedUid ?? actor.uid);
     const settings = await this.getCompanySettings();
-    const organizationView = hasPermission(actor, Permission.VIEW_ALL_ATTENDANCE);
     const today = this.getLocalDate(new Date(), this.resolveTimezone(settings));
     const dateRange = this.getRecentDateRange(7, this.resolveTimezone(settings));
 
-    let activeEmployeeIds: Types.ObjectId[] = [employee._id];
-    if (organizationView) {
-      const activeEmployees = await this.employees
-        .find({ status: 'active', roles: { $ne: UserRole.SUPERADMIN } }, { _id: 1 })
-        .lean()
-        .exec();
-      activeEmployeeIds = activeEmployees.map((item) => item._id as Types.ObjectId);
-    }
-
+    const activeEmployeeIds: Types.ObjectId[] = [employee.id];
     const activeIdSet = new Set(activeEmployeeIds.map((id) => id.toString()));
     const todayStart = new Date(`${today}T00:00:00.000Z`);
 
-    const todayLeaves = await this.leaveRequests.find({
-      status: LeaveRequestStatus.APPROVED,
-      startDate: { $lte: todayStart },
-      endDate: { $gte: todayStart },
-      employeeId: organizationView ? { $in: activeEmployeeIds } : employee._id,
-    }, { employeeId: 1 }).lean().exec();
+    const todayLeaves = await this.leaveRequestsApi.findApprovedOverlapping({
+      employeeIds: [employee.id],
+      rangeStart: todayStart,
+      rangeEnd: todayStart,
+    });
     const todayLeaveIds = new Set(
       todayLeaves.map((leave) => leave.employeeId.toString()).filter((id) => activeIdSet.has(id)),
     );
 
     const todayRecords = await this.attendances.find({
       date: today,
-      employeeId: organizationView ? { $in: activeEmployeeIds } : employee._id,
+      employeeId: employee.id,
     }).lean().exec();
 
-    const totalUsers = organizationView ? activeEmployeeIds.length : 1;
+    const totalUsers = 1;
     const activeUsersToday = new Set(
       todayRecords
         .filter((record) => record.clockIn)
@@ -257,37 +265,23 @@ export class AttendanceService {
     const presentToday = presentEmployeeIds.size;
     const onLeaveToday = todayLeaveIds.size;
     const absentToday = Math.max(0, totalUsers - activeUsersToday - onLeaveToday);
-    const openRequests = await this.leaveRequests.countDocuments({
-      status: LeaveRequestStatus.PENDING,
-      ...(organizationView ? {} : { employeeId: employee._id }),
-    });
+    const openRequests = await this.leaveRequestsApi.countPending(employee.id);
 
     const rangeStart = new Date(`${dateRange[0]}T00:00:00.000Z`);
     const rangeEnd = new Date(`${dateRange[dateRange.length - 1]}T23:59:59.999Z`);
 
-    const [attendanceRecords, ownAttendanceRecords, rangeLeaves, ownRangeLeaves] = await Promise.all([
-      this.attendances.find({
-        date: { $in: dateRange },
-        employeeId: organizationView ? { $in: activeEmployeeIds } : employee._id,
-      }).lean().exec(),
-      this.attendances.find({ date: { $in: dateRange }, employeeId: employee._id }).lean().exec(),
-      this.leaveRequests.find({
-        status: LeaveRequestStatus.APPROVED,
-        startDate: { $lte: rangeEnd },
-        endDate: { $gte: rangeStart },
-        employeeId: organizationView ? { $in: activeEmployeeIds } : employee._id,
-      }, { employeeId: 1, startDate: 1, endDate: 1 }).lean().exec(),
-      this.leaveRequests.find({
-        status: LeaveRequestStatus.APPROVED,
-        startDate: { $lte: rangeEnd },
-        endDate: { $gte: rangeStart },
-        employeeId: employee._id,
-      }, { employeeId: 1, startDate: 1, endDate: 1 }).lean().exec(),
+    const [ownAttendanceRecords, ownRangeLeaves] = await Promise.all([
+      this.attendances.find({ date: { $in: dateRange }, employeeId: employee.id }).lean().exec(),
+      this.leaveRequestsApi.findApprovedOverlapping({
+        employeeIds: [employee.id],
+        rangeStart,
+        rangeEnd,
+      }),
     ]);
 
     const buildChart = (
       records: Attendance[],
-      leaves: LeaveRequest[],
+      leaves: readonly LeaveRequestSummaryDto[],
       employeeCount: number,
       employeeScoped: boolean,
     ) => dateRange.map((date) => {
@@ -312,8 +306,11 @@ export class AttendanceService {
       return { date, present, late, absent, onLeave };
     });
 
+    const ownChart = buildChart(ownAttendanceRecords as Attendance[], ownRangeLeaves, 1, true);
     return {
-      scope: organizationView ? 'organization' : 'employee',
+      scope: 'employee',
+      employeeUid: employee.uid,
+      employeeName: employee.name,
       totalUsers,
       totalPeople: totalUsers,
       activeUsersToday,
@@ -330,8 +327,8 @@ export class AttendanceService {
         openRequests,
       },
       today: { date: today, present: presentToday, active: activeUsersToday, onLeave: onLeaveToday, absent: absentToday },
-      attendanceChart: buildChart(attendanceRecords as Attendance[], rangeLeaves as unknown as LeaveRequest[], totalUsers, !organizationView),
-      ownAttendanceChart: buildChart(ownAttendanceRecords as Attendance[], ownRangeLeaves as unknown as LeaveRequest[], 1, true),
+      attendanceChart: ownChart,
+      ownAttendanceChart: ownChart,
     };
   }
 
@@ -345,9 +342,9 @@ export class AttendanceService {
           .populate('employeeId', 'uid name email designation shiftId')
           .limit(100)
           .exec(),
-        this.shifts.find({ isActive: true }).lean().exec(),
+        this.shiftsApi.listActiveShifts(),
       ]);
-      const shiftMap = new Map(activeShifts.map((item) => [String(item._id), item]));
+      const shiftMap = new Map(activeShifts.map((item) => [String(item.id), item]));
       return records.map((record) => {
         const employee = (record as Attendance & { employeeId?: unknown }).employeeId as unknown as {
           uid?: string;
@@ -377,7 +374,7 @@ export class AttendanceService {
     const employee = await this.findActiveEmployee(actor.uid);
     const assignedShift = await this.getAssignedShift(employee);
     const schedule = this.buildEffectiveSchedule(assignedShift, settings);
-    const records = await this.attendances.find({ employeeId: employee._id }).sort({ date: -1 }).limit(100).exec();
+    const records = await this.attendances.find({ employeeId: employee.id }).sort({ date: -1 }).limit(100).exec();
     return records.map((record) => this.toResponse(record, record.monthlyLateCount, schedule));
   }
 
@@ -389,7 +386,7 @@ export class AttendanceService {
     ]);
     const assignedShift = await this.getAssignedShift(employee);
     const schedule = this.buildEffectiveSchedule(assignedShift, settings);
-    const records = await this.attendances.find({ employeeId: employee._id }).sort({ date: -1 }).limit(100).exec();
+    const records = await this.attendances.find({ employeeId: employee.id }).sort({ date: -1 }).limit(100).exec();
     return records.map((record) => this.toResponse(record, record.monthlyLateCount, schedule));
   }
 
@@ -405,7 +402,8 @@ export class AttendanceService {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input?.date ?? '')) {
       throw new ConflictException('A valid attendance date is required');
     }
-    const today = this.getLocalDate(new Date(), this.resolveTimezone(settings));
+    const timeZone = this.resolveTimezone(settings);
+    const today = this.getLocalDate(new Date(), timeZone);
     if (input.date > today) {
       throw new ConflictException('Cannot request an attendance correction for a future date');
     }
@@ -413,17 +411,17 @@ export class AttendanceService {
       throw new ConflictException('A reason is required (max 1000 characters)');
     }
 
-    const attendance = await this.attendances.findOne({ employeeId: employee._id, date: input.date }).exec();
+    const attendance = await this.attendances.findOne({ employeeId: employee.id, date: input.date }).exec();
 
     const pending = await this.corrections.exists({
-      employeeId: employee._id,
+      employeeId: employee.id,
       status: ApprovalStatus.PENDING,
       ...(attendance ? { $or: [{ attendanceId: attendance._id }, { date: input.date }] } : { date: input.date }),
     });
     if (pending) throw new ConflictException('A pending attendance correction already exists for this date');
 
-    const requestedClockIn = this.parseCorrectionTime(input.date, input.requestedClockIn);
-    const requestedClockOut = this.parseCorrectionTime(input.date, input.requestedClockOut);
+    const requestedClockIn = this.parseCorrectionTime(input.date, input.requestedClockIn, timeZone);
+    const requestedClockOut = this.parseCorrectionTime(input.date, input.requestedClockOut, timeZone);
     if (!requestedClockIn && !requestedClockOut) {
       throw new ConflictException('Provide a corrected clock-in or clock-out time');
     }
@@ -435,7 +433,7 @@ export class AttendanceService {
     }
 
     const correction = await this.corrections.create({
-      employeeId: employee._id,
+      employeeId: employee.id,
       attendanceId: attendance?._id ?? null,
       date: input.date,
       originalClockIn: attendance?.clockIn ?? null,
@@ -465,7 +463,7 @@ export class AttendanceService {
     this.assertCanReadOwnScope(actor, Permission.VIEW_OWN_ATTENDANCE);
     const employee = await this.findActiveEmployee(actor.uid);
     const corrections = await this.corrections
-      .find({ employeeId: employee._id })
+      .find({ employeeId: employee.id })
       .populate('attendanceId', 'date clockIn clockOut')
       .sort({ createdAt: -1 })
       .limit(100)
@@ -495,7 +493,7 @@ export class AttendanceService {
     const employee = await this.findActiveEmployee(actor.uid);
     const correction = await this.corrections.findById(correctionId).exec();
     if (!correction) throw new NotFoundException('Attendance correction request not found');
-    if (correction.employeeId.toString() !== employee._id.toString()) {
+    if (correction.employeeId.toString() !== employee.id.toString()) {
       throw new ForbiddenException('You can only cancel your own attendance correction requests');
     }
     if (correction.status !== ApprovalStatus.PENDING) {
@@ -541,7 +539,7 @@ export class AttendanceService {
     }
 
     const reviewer = await this.findActiveEmployee(actor.uid);
-    if (correction.employeeId.toString() === reviewer._id.toString()) {
+    if (correction.employeeId.toString() === reviewer.id.toString()) {
       throw new ForbiddenException('You cannot review your own attendance correction request');
     }
 
@@ -567,7 +565,7 @@ export class AttendanceService {
       if (correction.requestedClockIn) attendance.clockIn = correction.requestedClockIn;
       if (correction.requestedClockOut) attendance.clockOut = correction.requestedClockOut;
 
-      const targetEmployee = await this.employees.findById(correction.employeeId).exec();
+      const targetEmployee = await this.employeesApi.findById(correction.employeeId);
       const [assignedShift, settings] = await Promise.all([
         targetEmployee ? this.getAssignedShift(targetEmployee) : Promise.resolve(null),
         this.getCompanySettings(),
@@ -582,7 +580,7 @@ export class AttendanceService {
         attendance.lateMinutes = minutesBeyondGrace;
         attendance.status = minutesBeyondGrace > 0 ? AttendanceStatus.LATE : AttendanceStatus.PRESENT;
         if (assignedShift && !attendance.shiftId) {
-          attendance.shiftId = assignedShift._id as Types.ObjectId;
+          attendance.shiftId = assignedShift.id;
         }
       }
 
@@ -597,7 +595,7 @@ export class AttendanceService {
     }
 
     correction.status = status as typeof ApprovalStatus.APPROVED | typeof ApprovalStatus.REJECTED;
-    correction.approvedBy = reviewer._id;
+    correction.approvedBy = reviewer.id;
     correction.reviewNote = reviewNote?.trim() || null;
     correction.reviewedAt = new Date();
     await correction.save();
@@ -610,21 +608,17 @@ export class AttendanceService {
     return populated ? this.toCorrectionResponse(populated) : this.toCorrectionResponse(correction);
   }
 
-  private async getCompanySettings(): Promise<CompanySettings | null> {
-    if (!this.companySettings) return null;
-    try {
-      return await this.companySettings.findOne({ key: 'default' }).lean().exec();
-    } catch {
-      return null;
-    }
+  private async getCompanySettings(): Promise<CompanySettingsSnapshot | null> {
+    if (!this.companySettingsApi) return null;
+    return this.companySettingsApi.getCurrentSettings();
   }
 
   private buildEffectiveSchedule(
     shift: Pick<
-      Shift,
+      ShiftScheduleDto,
       'startTime' | 'endTime' | 'breakStart' | 'requiredMinutes' | 'allowedBreakMinutes' | 'gracePeriodMinutes' | 'halfDayAfterLateDays'
     > | null | undefined,
-    settings: CompanySettings | null | undefined,
+    settings: CompanySettingsSnapshot | null | undefined,
   ): EffectiveSchedule {
     const fallbackClockIn = `${String(AttendancePolicy.DEFAULT_CLOCK_IN_HOUR).padStart(2, '0')}:${String(AttendancePolicy.DEFAULT_CLOCK_IN_MINUTE).padStart(2, '0')}`;
     const fallbackClockOut = `${String(AttendancePolicy.DEFAULT_CLOCK_OUT_HOUR).padStart(2, '0')}:${String(AttendancePolicy.DEFAULT_CLOCK_OUT_MINUTE).padStart(2, '0')}`;
@@ -680,8 +674,8 @@ export class AttendanceService {
     return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
   }
 
-  private async findActiveEmployee(uid: string) {
-    const employee = await this.employees.findOne({ uid, status: 'active' }).exec();
+  private async findActiveEmployee(uid: string): Promise<EmployeePublicRef> {
+    const employee = await this.employeesApi.findActiveByUid(uid);
     if (!employee) throw new NotFoundException('Active employee not found');
     return employee;
   }
@@ -701,7 +695,7 @@ export class AttendanceService {
     return !actor.impersonatedBy && actor.roles.some((role) => role === UserRole.ADMIN || role === UserRole.SUPERADMIN);
   }
 
-  private resolveTimezone(settings?: CompanySettings | null): string {
+  private resolveTimezone(settings?: CompanySettingsSnapshot | null): string {
     return settings?.timezone || this.config.get<string>('COMPANY_TIMEZONE') || 'Asia/Kathmandu';
   }
 
@@ -771,12 +765,59 @@ export class AttendanceService {
     };
   }
 
-  private parseCorrectionTime(date: string, time?: string): Date | undefined {
+  private getTimeZoneOffsetMs(date: Date, timeZone: string): number {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const values = Object.fromEntries(
+      parts.filter((part) => part.type !== 'literal').map((part) => [part.type, part.value]),
+    );
+    const asUtc = Date.UTC(
+      Number(values.year),
+      Number(values.month) - 1,
+      Number(values.day),
+      Number(values.hour) % 24,
+      Number(values.minute),
+      Number(values.second),
+    );
+    const truncatedUtc = Math.floor(date.getTime() / 1000) * 1000;
+    return asUtc - truncatedUtc;
+  }
+
+  private parseCorrectionTime(date: string, time?: string, timeZone = this.getTimezone()): Date | undefined {
     if (!time) return undefined;
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
       throw new ConflictException('Corrected times must use HH:mm format');
     }
-    const parsed = new Date(`${date}T${time}:00`);
+    const [year, month, day] = date.split('-').map(Number);
+    const [hour, minute] = time.split(':').map(Number);
+    const utcGuess = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+    if (Number.isNaN(utcGuess)) throw new ConflictException('A valid corrected time is required');
+
+    const guessDate = new Date(utcGuess);
+    if (
+      guessDate.getUTCFullYear() !== year ||
+      guessDate.getUTCMonth() !== month - 1 ||
+      guessDate.getUTCDate() !== day
+    ) {
+      throw new ConflictException('A valid attendance date is required');
+    }
+
+    const initialOffset = this.getTimeZoneOffsetMs(guessDate, timeZone);
+    let resolvedMs = utcGuess - initialOffset;
+    const adjustedOffset = this.getTimeZoneOffsetMs(new Date(resolvedMs), timeZone);
+    if (adjustedOffset !== initialOffset) {
+      resolvedMs = utcGuess - adjustedOffset;
+    }
+
+    const parsed = new Date(resolvedMs);
     if (Number.isNaN(parsed.getTime())) throw new ConflictException('A valid corrected time is required');
     return parsed;
   }
@@ -790,10 +831,8 @@ export class AttendanceService {
     });
   }
 
-  private async getAssignedShift(employee: Employee) {
-    if (!employee.shiftId) return null;
-    const shift = await this.shifts.findOne({ _id: employee.shiftId, isActive: true }).exec();
-    return shift;
+  private async getAssignedShift(employee: EmployeePublicRef): Promise<ShiftScheduleDto | null> {
+    return this.shiftsApi.findActiveById(employee.shiftId);
   }
 
   private parseTimeToMinutes(time: string): number {

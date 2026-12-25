@@ -7,13 +7,17 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { AttendancePolicy, DefaultLeaveQuotas, EmployeeStatus, HalfDayPeriod, LeaveRequestStatus, LeaveReviewStatus, LeaveType, UserRole, Weekday } from '../common/enums/hrms.enums';
-import { CompanySettings } from '../company-settings/schemas/company-settings.schema';
-import { Employee } from '../employees/schemas/employee.schema';
+import { CompanySettingsPublicApi } from '../company-settings';
+import { EmployeesPublicApi, type EmployeePublicRef } from '../employees';
 import { LeaveBalance } from './schemas/leave-balance.schema';
 import { LeavePolicy } from './schemas/leave-policy.schema';
 import { LeaveRequest } from './schemas/leave-request.schema';
-import type { AuthenticatedRequestUser } from '../auth/auth.types';
-import { assertPermission, hasPermission, Permission } from '../auth/permissions';
+import {
+  assertPermission,
+  hasPermission,
+  Permission,
+  type AuthenticatedRequestUser,
+} from '../auth';
 
 export interface CreateLeaveRequestInput {
   leaveType: LeaveType;
@@ -80,8 +84,8 @@ export class LeaveRequestsService {
     @InjectModel(LeaveRequest.name) private readonly leaveRequests: Model<LeaveRequest>,
     @InjectModel(LeavePolicy.name) private readonly leavePolicies: Model<LeavePolicy>,
     @InjectModel(LeaveBalance.name) private readonly leaveBalances: Model<LeaveBalance>,
-    @InjectModel(Employee.name) private readonly employees: Model<Employee>,
-    @InjectModel(CompanySettings.name) private readonly companySettings: Model<CompanySettings>,
+    private readonly employeesApi: EmployeesPublicApi,
+    private readonly companySettingsApi: CompanySettingsPublicApi,
   ) {}
 
   async getSandwichPolicy(actor: AuthenticatedRequestUser): Promise<Record<string, unknown>> {
@@ -106,64 +110,7 @@ export class LeaveRequestsService {
       throw new ConflictException('enabled must be a boolean');
     }
 
-    const existing = await this.companySettings.findOne({ key: 'default' }).exec();
-    if (existing) {
-      existing.sandwichLeaveEnabled = input.enabled;
-      await existing.save();
-      return {
-        enabled: existing.sandwichLeaveEnabled,
-        weeklyOffDay: existing.weeklyOffDay,
-        workingDays: existing.workingDays,
-      };
-    }
-
-    try {
-      const created = await this.companySettings.create({
-        key: 'default',
-        companyName: 'Ainaap Studio',
-        tagline: 'People workspace',
-        workingDays: [
-          Weekday.SUNDAY,
-          Weekday.MONDAY,
-          Weekday.TUESDAY,
-          Weekday.WEDNESDAY,
-          Weekday.THURSDAY,
-          Weekday.FRIDAY,
-        ],
-        weeklyOffDay: Weekday.SATURDAY,
-        timezone: 'Asia/Kathmandu',
-        defaultClockInTime: '11:00',
-        defaultClockOutTime: '17:00',
-        breakStartTime: '14:30',
-        breakDurationMinutes: AttendancePolicy.BREAK_DURATION_MINUTES,
-        gracePeriodMinutes: AttendancePolicy.GRACE_MINUTES,
-        halfDayAfterLateDays: AttendancePolicy.HALF_DAY_AFTER_LATE_DAYS,
-        leaveYearResetMonth: 1,
-        leaveYearResetDay: 1,
-        allowHalfDayLeave: true,
-        requireLeaveReason: true,
-        sandwichLeaveEnabled: input.enabled,
-      });
-      return {
-        enabled: created.sandwichLeaveEnabled,
-        weeklyOffDay: created.weeklyOffDay,
-        workingDays: created.workingDays,
-      };
-    } catch (error) {
-      if ((error as { code?: number }).code === 11000) {
-        const retried = await this.companySettings.findOne({ key: 'default' }).exec();
-        if (retried) {
-          retried.sandwichLeaveEnabled = input.enabled;
-          await retried.save();
-          return {
-            enabled: retried.sandwichLeaveEnabled,
-            weeklyOffDay: retried.weeklyOffDay,
-            workingDays: retried.workingDays,
-          };
-        }
-      }
-      throw error;
-    }
+    return this.companySettingsApi.updateSandwichLeaveEnabled(input.enabled);
   }
 
   async listPolicies(actor: AuthenticatedRequestUser): Promise<Record<string, unknown>[]> {
@@ -244,12 +191,9 @@ export class LeaveRequestsService {
       this.ensurePoliciesExist(),
       this.getWorkweekPolicy(),
     ]);
-    const activeEmployees = await this.employees
-      .find({ status: EmployeeStatus.ACTIVE, roles: { $ne: UserRole.SUPERADMIN } })
-      .sort({ name: 1 })
-      .exec();
+    const activeEmployees = await this.employeesApi.listActiveEmployeesExcludingSuperadmin();
 
-    const employeeIds = activeEmployees.map((emp) => emp._id);
+    const employeeIds = activeEmployees.map((emp) => emp.id);
     const yearStart = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0));
     const yearEnd = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999));
 
@@ -267,7 +211,7 @@ export class LeaveRequestsService {
     ]);
 
     const employees = activeEmployees.map((emp) => {
-      const empId = emp._id.toString();
+      const empId = emp.id.toString();
       const empAdjustments = adjustments.filter((item) => item.employeeId.toString() === empId);
       const empRequests = yearRequests.filter((item) => item.employeeId.toString() === empId);
       return this.formatBalanceReport(emp, year, policies, empAdjustments, empRequests, workweek);
@@ -337,12 +281,12 @@ export class LeaveRequestsService {
     }
 
     await this.leaveBalances.findOneAndUpdate(
-      { employeeId: employee._id, year, leaveType: input.leaveType },
+      { employeeId: employee.id, year, leaveType: input.leaveType },
       {
         $set: {
           adjustmentDays: input.adjustmentDays,
           note: input.note?.trim() || null,
-          updatedBy: reviewer._id,
+          updatedBy: reviewer.id,
         },
       },
       { upsert: true, new: true },
@@ -362,7 +306,7 @@ export class LeaveRequestsService {
     ]);
 
     await this.assertNoOverlap(
-      employee._id,
+      employee.id,
       parsed.startDate,
       parsed.endDate,
       parsed.isHalfDay,
@@ -370,7 +314,7 @@ export class LeaveRequestsService {
     );
 
     const duration = await this.computeLeaveDuration(
-      employee._id,
+      employee.id,
       parsed.startDate,
       parsed.endDate,
       parsed.isHalfDay,
@@ -378,7 +322,7 @@ export class LeaveRequestsService {
     );
 
     await this.assertSufficientBalance(
-      employee._id,
+      employee.id,
       input.leaveType,
       parsed.startDate,
       parsed.endDate,
@@ -389,7 +333,7 @@ export class LeaveRequestsService {
     );
 
     const created = await this.leaveRequests.create({
-      employeeId: employee._id,
+      employeeId: employee.id,
       leaveType: input.leaveType,
       startDate: parsed.startDate,
       endDate: parsed.endDate,
@@ -413,7 +357,7 @@ export class LeaveRequestsService {
   async list(actor: AuthenticatedRequestUser): Promise<Record<string, unknown>[]> {
     const query = hasPermission(actor, Permission.MANAGE_LEAVE)
       ? {}
-      : { employeeId: (await this.findEmployee(actor.uid))._id };
+      : { employeeId: (await this.findEmployee(actor.uid)).id };
     const requests = await this.leaveRequests
       .find(query)
       .sort({ createdAt: -1 })
@@ -549,7 +493,7 @@ export class LeaveRequestsService {
 
     const request = await this.findRequest(id);
     const reviewer = await this.findEmployee(actor.uid);
-    if (request.employeeId.toString() === reviewer._id.toString()) {
+    if (request.employeeId.toString() === reviewer.id.toString()) {
       throw new ForbiddenException('You cannot review your own leave request');
     }
     if (request.status !== LeaveRequestStatus.PENDING) {
@@ -578,7 +522,7 @@ export class LeaveRequestsService {
     }
 
     request.status = status;
-    request.reviewedBy = reviewer._id;
+    request.reviewedBy = reviewer.id;
     request.reviewedAt = new Date();
     request.reviewNote = reviewNote?.trim() || null;
     await request.save();
@@ -597,7 +541,7 @@ export class LeaveRequestsService {
     weeklyOffDay: Weekday;
     sandwichLeaveEnabled: boolean;
   }> {
-    const doc = await this.companySettings.findOne({ key: 'default' }).lean().exec();
+    const doc = await this.companySettingsApi.getCurrentSettings();
     const workingDays: Weekday[] =
       doc?.workingDays && doc.workingDays.length > 0
         ? doc.workingDays
@@ -773,7 +717,7 @@ export class LeaveRequestsService {
   }
 
   private async buildEmployeeBalanceReport(
-    employee: Employee & { _id: Types.ObjectId },
+    employee: EmployeePublicRef,
     year: number,
     policies: Array<LeavePolicy & { _id: Types.ObjectId }>,
     workweek: {
@@ -786,10 +730,10 @@ export class LeaveRequestsService {
     const yearEnd = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999));
 
     const [adjustments, yearRequests] = await Promise.all([
-      this.leaveBalances.find({ employeeId: employee._id, year }).lean().exec(),
+      this.leaveBalances.find({ employeeId: employee.id, year }).lean().exec(),
       this.leaveRequests
         .find({
-          employeeId: employee._id,
+          employeeId: employee.id,
           status: { $in: [LeaveRequestStatus.PENDING, LeaveRequestStatus.APPROVED] },
           startDate: { $lte: yearEnd },
           endDate: { $gte: yearStart },
@@ -802,7 +746,7 @@ export class LeaveRequestsService {
   }
 
   private formatBalanceReport(
-    employee: Employee & { _id: Types.ObjectId },
+    employee: EmployeePublicRef,
     year: number,
     policies: Array<LeavePolicy & { _id: Types.ObjectId }>,
     adjustments: Array<{ leaveType: LeaveType; adjustmentDays: number; note?: string | null }>,
@@ -883,7 +827,7 @@ export class LeaveRequestsService {
         workingDays: workweek.workingDays,
       },
       employee: {
-        _id: employee._id,
+        _id: employee.id,
         uid: employee.uid,
         employeeCode: employee.employeeCode ?? null,
         name: employee.name,
@@ -1017,9 +961,9 @@ export class LeaveRequestsService {
     return this.countDaysInYear(start, end, year, Boolean(req.isHalfDay));
   }
 
-  private async findEmployee(uid: string) {
-    const employee = await this.employees.findOne({ uid }).exec();
-    if (!employee || employee.status !== EmployeeStatus.ACTIVE) {
+  private async findEmployee(uid: string): Promise<EmployeePublicRef> {
+    const employee = await this.employeesApi.findActiveByUid(uid);
+    if (!employee) {
       throw new NotFoundException('Active employee not found');
     }
     return employee;
@@ -1043,7 +987,7 @@ export class LeaveRequestsService {
       employeeId && typeof employeeId === 'object' && '_id' in employeeId
         ? (employeeId as { _id: Types.ObjectId })._id
         : (employeeId as Types.ObjectId);
-    if (referencedId?.toString() !== employee._id.toString()) {
+    if (referencedId?.toString() !== employee.id.toString()) {
       throw new ForbiddenException('You can only access your own leave requests');
     }
   }

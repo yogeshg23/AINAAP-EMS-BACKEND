@@ -1,13 +1,27 @@
 import { Module } from '@nestjs/common';
-import { AuthModule } from '../auth/auth.module';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { MongooseModule } from '@nestjs/mongoose';
+import { AuthModule } from '../auth';
+import { EmployeesModule } from '../employees';
+import { AttendanceModule } from '../attendance';
+import { LeaveRequestsModule } from '../leave-requests';
+import { ProjectsModule } from '../projects';
+import { ShiftsModule } from '../shifts';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
+import { ProjectTimeline, ProjectTimelineSchema } from './schemas/project-timeline.schema';
 
 @Module({
-  imports: [AuthModule],
+  imports: [
+    AuthModule,
+    EmployeesModule,
+    AttendanceModule,
+    LeaveRequestsModule,
+    ShiftsModule,
+    ProjectsModule,
+    MongooseModule.forFeature([{ name: ProjectTimeline.name, schema: ProjectTimelineSchema }]),
+  ],
   controllers: [ReportsController],
-  providers: [ReportsService, JwtAuthGuard],
+  providers: [ReportsService],
   exports: [ReportsService],
 })
 export class ReportsModule {}

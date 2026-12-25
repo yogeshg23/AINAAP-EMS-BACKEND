@@ -6,15 +6,19 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import type { AuthenticatedRequestUser } from '../auth/auth.types';
-import { assertPermission, hasPermission, Permission } from '../auth/permissions';
+import {
+  assertPermission,
+  hasPermission,
+  Permission,
+  type AuthenticatedRequestUser,
+} from '../auth';
 import {
   RemoteConfigGroup,
   RemoteConfigKey,
   RemoteConfigValueType,
   UserRole,
 } from '../common/enums/hrms.enums';
-import { Employee } from '../employees/schemas/employee.schema';
+import { EmployeesPublicApi } from '../employees';
 import {
   RemoteConfigParameter,
   type RemoteConfigCondition,
@@ -150,8 +154,7 @@ export class RemoteConfigService {
     private readonly parameters: Model<RemoteConfigParameterDocument>,
     @InjectModel(RemoteConfigVersion.name)
     private readonly versions: Model<RemoteConfigVersion>,
-    @InjectModel(Employee.name)
-    private readonly employees: Model<Employee>,
+    private readonly employeesApi: EmployeesPublicApi,
   ) {}
 
   async getPublicConfig(): Promise<{
@@ -290,7 +293,7 @@ export class RemoteConfigService {
     const isActive = input.isActive !== undefined ? Boolean(input.isActive) : true;
 
     await this.ensureDefaults();
-    const actorEmployee = await this.employees.findOne({ uid: actor.uid }).select('_id name').lean().exec();
+    const actorEmployee = await this.employeesApi.findByUid(actor.uid);
 
     const existing = await this.parameters.findOne({ key: normalizedKey }).exec();
     if (!existing && keyParam) {
@@ -304,7 +307,7 @@ export class RemoteConfigService {
       existing.description = description;
       existing.group = group;
       existing.isActive = isActive;
-      existing.updatedBy = actorEmployee ? (actorEmployee._id as Types.ObjectId) : null;
+      existing.updatedBy = actorEmployee ? actorEmployee.id : null;
       await existing.save();
     } else {
       await this.parameters.create({
@@ -315,7 +318,7 @@ export class RemoteConfigService {
         description,
         group,
         isActive,
-        updatedBy: actorEmployee ? (actorEmployee._id as Types.ObjectId) : null,
+        updatedBy: actorEmployee ? actorEmployee.id : null,
       });
     }
 
@@ -349,7 +352,7 @@ export class RemoteConfigService {
     const [parameterDocs, latestVersion, actorEmployee] = await Promise.all([
       this.parameters.find().sort({ group: 1, key: 1 }).lean().exec(),
       this.versions.findOne().sort({ version: -1 }).lean().exec(),
-      this.employees.findOne({ uid: actor.uid }).select('name').lean().exec(),
+      this.employeesApi.findByUid(actor.uid),
     ]);
 
     const nextVersion = (latestVersion?.version ?? 0) + 1;
@@ -388,7 +391,7 @@ export class RemoteConfigService {
       throw new NotFoundException(`Remote config version v${versionNumber} was not found`);
     }
 
-    const actorEmployee = await this.employees.findOne({ uid: actor.uid }).select('_id name').lean().exec();
+    const actorEmployee = await this.employeesApi.findByUid(actor.uid);
     const snapshot = Array.isArray(targetVersion.snapshot) ? targetVersion.snapshot : [];
     const targetKeys = snapshot.map((item) => item.key);
 
@@ -405,7 +408,7 @@ export class RemoteConfigService {
               description: item.description ?? '',
               group: item.group ?? 'general',
               isActive: Boolean(item.isActive),
-              updatedBy: actorEmployee ? (actorEmployee._id as Types.ObjectId) : null,
+              updatedBy: actorEmployee ? actorEmployee.id : null,
             },
           },
           { upsert: true, new: true },

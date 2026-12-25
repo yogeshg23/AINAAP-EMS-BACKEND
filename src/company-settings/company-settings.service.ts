@@ -3,10 +3,14 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { unlink } from 'node:fs/promises';
 import { basename } from 'node:path';
-import type { AuthenticatedRequestUser } from '../auth/auth.types';
-import { assertPermission, hasPermission, Permission } from '../auth/permissions';
+import {
+  assertPermission,
+  hasPermission,
+  Permission,
+  type AuthenticatedRequestUser,
+} from '../auth';
 import { AttendancePolicy, Weekday } from '../common/enums/hrms.enums';
-import { Employee } from '../employees/schemas/employee.schema';
+import { EmployeesPublicApi } from '../employees';
 import { CompanySettings } from './schemas/company-settings.schema';
 
 export interface UpdateCompanySettingsInput {
@@ -39,7 +43,7 @@ const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 export class CompanySettingsService {
   constructor(
     @InjectModel(CompanySettings.name) private readonly settingsModel: Model<CompanySettings>,
-    @InjectModel(Employee.name) private readonly employees: Model<Employee>,
+    private readonly employeesApi: EmployeesPublicApi,
   ) {}
 
   async getSettings(actor: AuthenticatedRequestUser): Promise<Record<string, unknown>> {
@@ -79,9 +83,9 @@ export class CompanySettingsService {
       await unlink(`uploads/company-logos/${oldFilename}`).catch(() => undefined);
     }
 
-    const actorEmployee = await this.employees.findOne({ uid: actor.uid }).select('_id').exec();
+    const actorEmployee = await this.employeesApi.findByUid(actor.uid);
     settings.logoUrl = `/uploads/company-logos/${file.filename}`;
-    settings.updatedBy = actorEmployee ? (actorEmployee._id as Types.ObjectId) : null;
+    settings.updatedBy = actorEmployee ? actorEmployee.id : null;
     await settings.save();
     return this.toResponse(settings);
   }
@@ -98,9 +102,9 @@ export class CompanySettingsService {
       await unlink(`uploads/company-logos/${oldFilename}`).catch(() => undefined);
     }
 
-    const actorEmployee = await this.employees.findOne({ uid: actor.uid }).select('_id').exec();
+    const actorEmployee = await this.employeesApi.findByUid(actor.uid);
     settings.logoUrl = null;
-    settings.updatedBy = actorEmployee ? (actorEmployee._id as Types.ObjectId) : null;
+    settings.updatedBy = actorEmployee ? actorEmployee.id : null;
     await settings.save();
     return this.toResponse(settings);
   }
@@ -115,7 +119,7 @@ export class CompanySettingsService {
     }
 
     const settings = await this.ensureDefaultSettings();
-    const actorEmployee = await this.employees.findOne({ uid: actor.uid }).select('_id').exec();
+    const actorEmployee = await this.employeesApi.findByUid(actor.uid);
 
     if (input.companyName !== undefined) {
       if (typeof input.companyName !== 'string' || !input.companyName.trim() || input.companyName.trim().length > 120) {
@@ -264,8 +268,8 @@ export class CompanySettingsService {
       settings.sandwichLeaveEnabled = input.sandwichLeaveEnabled;
     }
 
-    if (actorEmployee?._id) {
-      settings.updatedBy = actorEmployee._id as Types.ObjectId;
+    if (actorEmployee?.id) {
+      settings.updatedBy = actorEmployee.id;
     }
 
     await settings.save();

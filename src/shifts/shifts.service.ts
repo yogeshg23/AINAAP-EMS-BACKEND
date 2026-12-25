@@ -1,10 +1,8 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { isValidObjectId, Model, Types } from 'mongoose';
-import { assertPermission, Permission } from '../auth/permissions';
-import type { AuthenticatedRequestUser } from '../auth/auth.types';
-import { Employee } from '../employees/schemas/employee.schema';
-import { UserRole } from '../common/enums/hrms.enums';
+import { assertPermission, Permission, type AuthenticatedRequestUser } from '../auth';
+import { EmployeesPublicApi } from '../employees';
 import { Shift } from './schemas/shift.schema';
 
 const VALID_WEEKDAYS = [
@@ -39,7 +37,7 @@ export interface CreateShiftInput {
 export class ShiftsService {
   constructor(
     @InjectModel(Shift.name) private readonly shifts: Model<Shift>,
-    @InjectModel(Employee.name) private readonly employees: Model<Employee>,
+    private readonly employeesApi: EmployeesPublicApi,
   ) {}
 
   async create(input: CreateShiftInput, actor: AuthenticatedRequestUser) {
@@ -117,27 +115,13 @@ export class ShiftsService {
     const shift = await this.findShift(shiftId);
     if (!shift.isActive) throw new ConflictException('An inactive shift cannot be assigned');
 
-    const employee = await this.employees.findOne({ uid: employeeUid }).exec();
-    if (!employee) throw new NotFoundException('Employee profile not found');
-    if (employee.roles.includes(UserRole.SUPERADMIN)) {
-      assertPermission(actor, Permission.MANAGE_ADMINS);
-    }
-
-    employee.shiftId = shift._id as Types.ObjectId;
-    await employee.save();
+    await this.employeesApi.assignShift(employeeUid, shift._id as Types.ObjectId, actor);
     return { message: 'Shift assigned to employee', employeeUid, shift: this.toResponse(shift) };
   }
 
   async unassign(employeeUid: string, actor: AuthenticatedRequestUser) {
     assertPermission(actor, Permission.MANAGE_SCHEDULES);
-    const employee = await this.employees.findOne({ uid: employeeUid }).exec();
-    if (!employee) throw new NotFoundException('Employee profile not found');
-    if (employee.roles.includes(UserRole.SUPERADMIN)) {
-      assertPermission(actor, Permission.MANAGE_ADMINS);
-    }
-
-    employee.shiftId = null;
-    await employee.save();
+    await this.employeesApi.clearShift(employeeUid, actor);
     return { message: 'Shift unassigned from employee', employeeUid };
   }
 
