@@ -11,9 +11,12 @@ async function bootstrap() {
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
 
-      const allowedOrigins = (process.env.CORS_ORIGINS ?? 'http://localhost:3000')
-        .split(',')
-        .map((value) => value.trim())
+      const allowedOrigins = [
+        'https://ainaap-hrms.vercel.app',
+        'http://localhost:3000',
+        ...(process.env.CORS_ORIGINS ?? '').split(','),
+      ]
+        .map((value) => value.trim().replace(/\/$/, ''))
         .filter(Boolean);
 
       callback(null, allowedOrigins.includes(origin));
